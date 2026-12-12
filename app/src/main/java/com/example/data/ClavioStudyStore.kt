@@ -4,12 +4,15 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * Unified storage contract for Clavio study workspaces.
- * - Authenticated Google users are backed by Cloud Firestore ([ClavioRepository]).
- * - Guest / Skip users are backed strictly by local on-device storage ([LocalGuestRepository])
- *   with zero unauthenticated Firestore requests or anonymous auth calls.
+ * - Authenticated Supabase users are backed by Supabase Postgres ([SupabaseStudyRepository])
+ *   with Room offline caching.
+ * - Offline / Skip / Unconfigured Guest users are backed by local on-device storage
+ *   ([LocalGuestRepository]) so the app never crashes even without backend credentials.
  */
 interface ClavioStudyStore {
     val isLocalGuestMode: Boolean
+
+    suspend fun refreshFromCloud(): Result<Unit> = Result.success(Unit)
 
     fun observeProfile(): Flow<StudentProfile?>
     suspend fun ensureProfileInitialized(defaultName: String): Result<Unit>

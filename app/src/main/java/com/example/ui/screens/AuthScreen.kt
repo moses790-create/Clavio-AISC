@@ -19,33 +19,37 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonOutline
-import androidx.compose.material.icons.filled.Quiz
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,104 +57,60 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.firebase.attemptAutoSignIn
-import com.example.firebase.onGoogleSignInClicked
-import com.example.firebase.resetCredentialState
+import com.example.supabase.EmailSignUpOutcome
 import com.example.ui.theme.ClavioCoralSpark
 import com.example.ui.theme.ClavioDeepNavy
 import com.example.ui.theme.ClavioMidnightNavy
 import com.example.ui.theme.ClavioNavyElevated
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
-    onContinueAsGuest: () -> Unit
+    isSupabaseConfigured: Boolean,
+    onSkipOffline: () -> Unit,
+    onContinueAsGuest: suspend () -> String?,
+    onEmailSignIn: suspend (email: String, password: String) -> Result<Unit>,
+    onEmailSignUp: suspend (email: String, password: String) -> Result<EmailSignUpOutcome>,
+    onPasswordReset: suspend (email: String) -> Result<Unit>
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Never disable interactive controls during silent background check!
-    var isButtonLoading by remember { mutableStateOf(false) }
-    var authErrorMessage by remember { mutableStateOf<String?>(null) }
-    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
+    var isSignUpMode by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        autoSignInJob = attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                autoSignInJob = null
-                onAuthSuccess()
-            },
-            onUnauthenticated = {
-                autoSignInJob = null
-            },
-            scope = scope
-        )
-    }
+    var isGuestLoading by remember { mutableStateOf(false) }
+    var isEmailLoading by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            autoSignInJob?.cancel()
-            autoSignInJob = null
-        }
-    }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var resetEmail by remember { mutableStateOf("") }
+    var isResetLoading by remember { mutableStateOf(false) }
 
-    fun enterGuestWorkspace() {
-        autoSignInJob?.cancel()
-        autoSignInJob = null
-        isButtonLoading = false
-        onContinueAsGuest()
-    }
-
-    fun launchInteractiveGoogleSignIn() {
-        // Cancel any background One-Tap check first so two CredentialManager requests never collide
-        autoSignInJob?.cancel()
-        autoSignInJob = null
-        authErrorMessage = null
-        isButtonLoading = true
-
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isButtonLoading = false
-                authErrorMessage = null
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isButtonLoading = false
-                authErrorMessage = msg
-                scope.launch {
-                    snackbarHostState.showSnackbar(msg)
-                }
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isButtonLoading = false
-                scope.launch {
-                    snackbarHostState.showSnackbar("Sign-in cancelled. Tap Continue with Google or Continue as Guest.")
-                }
-            }
-        )
-    }
+    val darkFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedBorderColor = ClavioCoralSpark,
+        unfocusedBorderColor = Color(0xFF39557D),
+        focusedLabelColor = ClavioCoralSpark,
+        unfocusedLabelColor = Color(0xFFA6B8D1),
+        cursorColor = ClavioCoralSpark,
+        focusedLeadingIconColor = ClavioCoralSpark,
+        unfocusedLeadingIconColor = Color(0xFF8EA3C0)
+    )
 
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -178,18 +138,18 @@ fun AuthScreen(
                     .fillMaxSize()
                     .widthIn(max = 520.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // Top Bar with quick "Skip" button (48dp minimum touch target)
+                // Top Bar with Instant "Skip" Action (48dp minimum touch target)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
-                        onClick = { enterGuestWorkspace() },
+                        onClick = onSkipOffline,
                         colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD6E2F2)),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -203,274 +163,362 @@ fun AuthScreen(
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Skip sign-in and study as guest",
+                            contentDescription = "Skip login and enter local offline mode",
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
 
-                // Hero Logo + Tagline
+                // Hero Logo + Title
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
                         color = ClavioMidnightNavy,
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(26.dp),
                         border = BorderStroke(1.5.dp, ClavioCoralSpark.copy(alpha = 0.45f)),
-                        shadowElevation = 12.dp
+                        shadowElevation = 10.dp
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.clavio_logo),
                             contentDescription = "Clavio academic study companion logo",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .width(224.dp)
-                                .height(98.dp)
-                                .padding(horizontal = 22.dp, vertical = 12.dp)
+                                .width(210.dp)
+                                .height(92.dp)
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
                         )
                     }
 
                     Text(
                         text = "Your AI Academic Study Companion",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = Color.White,
                         textAlign = TextAlign.Center,
                         fontWeight = FontWeight.Bold
                     )
 
                     Text(
-                        text = "Write 2M to 16M university answers, organize semester PDFs & notes, track syllabus units, and ace exams with AI practice quizzes.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "2M–16M university answers, PDF & semester notes vault, 5-unit syllabus planner, and AI practice quizzes — powered by Supabase & Gemini.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFB5C4DA),
                         textAlign = TextAlign.Center
                     )
                 }
 
-                Spacer(Modifier.height(20.dp))
+                // 1. Instant Guest Entry CTA (Supabase Anonymous Auth + Automatic Local Fallback)
+                Button(
+                    onClick = {
+                        if (isGuestLoading) return@Button
+                        isGuestLoading = true
+                        scope.launch {
+                            val notice = onContinueAsGuest()
+                            isGuestLoading = false
+                            if (!notice.isNullOrBlank()) {
+                                snackbarHostState.showSnackbar(notice)
+                            }
+                        }
+                    },
+                    enabled = !isGuestLoading,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ClavioCoralSpark,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("continue_as_guest_button")
+                ) {
+                    if (isGuestLoading) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Starting Guest Workspace...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.PersonOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Continue as Guest (Instant Entry)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
 
-                // Feature Pillars Card
+                // Divider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF28436B))
+                    Text(
+                        text = "OR SYNC WITH SUPABASE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF8EA3C0)
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF28436B))
+                }
+
+                // Non-blocking status pill when Supabase keys aren't configured yet
+                if (!isSupabaseConfigured) {
+                    Surface(
+                        color = ClavioNavyElevated.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ClavioCoralSpark.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudOff,
+                                contentDescription = null,
+                                tint = ClavioCoralSpark,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Supabase keys not set yet — tap Continue as Guest or Skip to study offline right now, then enter your Supabase URL & Anon Key anytime in Profile Settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFD6E2F2)
+                            )
+                        }
+                    }
+                }
+
+                // 2. Email & Password Card (Sign In / Sign Up Toggle + Forgot Password)
                 Surface(
-                    color = ClavioNavyElevated.copy(alpha = 0.65f),
+                    color = ClavioNavyElevated.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, Color(0xFF28436B)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AuthHighlightRow(
-                            icon = Icons.Filled.AutoAwesome,
-                            title = "University Exam Answer Formatter",
-                            subtitle = "Structured 2, 5, 10 & 16-mark essays with equations & ASCII diagrams"
-                        )
-                        AuthHighlightRow(
-                            icon = Icons.Filled.MenuBook,
-                            title = "PDF & Semester Notes Vault",
-                            subtitle = "1-tap AI summaries, 2-mark question extraction & flashcards"
-                        )
-                        AuthHighlightRow(
-                            icon = Icons.Filled.Quiz,
-                            title = "Practice Quizzes & Weak-Topic Radar",
-                            subtitle = "Instant MCQ validation, explanations & subject accuracy insights"
-                        )
-                        AuthHighlightRow(
-                            icon = Icons.Filled.CloudDone,
-                            title = "Cloud Sync or Local Guest Mode",
-                            subtitle = "Sign in with Google for auto-backup, or jump straight in locally"
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                // Sign-In & Guest Action Area
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Inline Recovery Card when a sign-in error occurs
-                    if (!authErrorMessage.isNullOrBlank()) {
-                        Surface(
-                            color = Color(0xFF3A1D24),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, ClavioCoralSpark.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = !isSignUpMode,
+                                onClick = { isSignUpMode = false },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = ClavioCoralSpark,
+                                    activeContentColor = Color.White,
+                                    inactiveContainerColor = ClavioMidnightNavy,
+                                    inactiveContentColor = Color(0xFFB5C4DA)
+                                ),
+                                modifier = Modifier.testTag("auth_tab_sign_in")
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Text("Sign In", fontWeight = FontWeight.SemiBold)
+                            }
+                            SegmentedButton(
+                                selected = isSignUpMode,
+                                onClick = { isSignUpMode = true },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = ClavioCoralSpark,
+                                    activeContentColor = Color.White,
+                                    inactiveContainerColor = ClavioMidnightNavy,
+                                    inactiveContentColor = Color(0xFFB5C4DA)
+                                ),
+                                modifier = Modifier.testTag("auth_tab_sign_up")
+                            ) {
+                                Text("Sign Up", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Email Address") },
+                            leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            colors = darkFieldColors,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_input")
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password (min 6 chars)") },
+                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
                                     Icon(
-                                        imageVector = Icons.Filled.ErrorOutline,
-                                        contentDescription = "Sign-in error",
-                                        tint = ClavioCoralSpark,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = authErrorMessage.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFFFE4DE)
+                                        imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                                        tint = Color(0xFFA6B8D1)
                                     )
                                 }
-                                OutlinedButton(
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            colors = darkFieldColors,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("password_input")
+                        )
+
+                        if (!isSignUpMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
                                     onClick = {
-                                        isButtonLoading = true
-                                        resetCredentialState(credentialManager, scope) {
-                                            isButtonLoading = false
-                                            authErrorMessage = null
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Sign-in session reset. Tap Continue with Google.")
-                                            }
-                                        }
+                                        resetEmail = email
+                                        showResetDialog = true
                                     },
-                                    enabled = !isButtonLoading,
-                                    border = BorderStroke(1.dp, ClavioCoralSpark.copy(alpha = 0.7f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = ClavioCoralSpark),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("reset_google_session_button")
+                                        .heightIn(min = 48.dp)
+                                        .testTag("forgot_password_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Reset Sign-In State")
+                                    Text("Forgot Password?", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
-                    }
 
-                    // Primary CTA: Official-style White Google Sign-In Button
-                    Button(
-                        onClick = { launchInteractiveGoogleSignIn() },
-                        enabled = !isButtonLoading,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF1F1F1F),
-                            disabledContainerColor = Color.White.copy(alpha = 0.7f),
-                            disabledContentColor = Color(0xFF475569)
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .testTag("google_sign_in_button")
-                    ) {
-                        if (isButtonLoading) {
-                            CircularProgressIndicator(
-                                color = ClavioCoralSpark,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = "Signing in with Google...",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_google_g),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = "Continue with Google",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                        Button(
+                            onClick = {
+                                if (isEmailLoading) return@Button
+                                isEmailLoading = true
+                                scope.launch {
+                                    if (isSignUpMode) {
+                                        onEmailSignUp(email, password)
+                                            .onSuccess { outcome ->
+                                                if (outcome is EmailSignUpOutcome.ConfirmationRequired) {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Account created! Verify ${outcome.email} in your inbox, then Sign In."
+                                                    )
+                                                    isSignUpMode = false
+                                                }
+                                            }
+                                            .onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.localizedMessage ?: "Sign-up failed.")
+                                            }
+                                    } else {
+                                        onEmailSignIn(email, password)
+                                            .onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.localizedMessage ?: "Sign-in failed.")
+                                            }
+                                    }
+                                    isEmailLoading = false
+                                }
+                            },
+                            enabled = !isEmailLoading,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = ClavioMidnightNavy
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("email_auth_submit_button")
+                        ) {
+                            if (isEmailLoading) {
+                                CircularProgressIndicator(
+                                    color = ClavioCoralSpark,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = if (isSignUpMode) "Creating Account..." else "Signing In...",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                Text(
+                                    text = if (isSignUpMode) "Create Supabase Account" else "Sign In with Email",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
-
-                    // Secondary CTA: Always-available Continue as Guest Button
-                    OutlinedButton(
-                        onClick = { enterGuestWorkspace() },
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.2.dp, Color(0xFF3E5B84)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = ClavioNavyElevated.copy(alpha = 0.55f),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("continue_as_guest_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PersonOutline,
-                            contentDescription = null,
-                            tint = ClavioCoralSpark,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Continue as Guest",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Text(
-                        text = "100% free — study locally as a guest or sign in with Google anytime to cloud-sync your notes and progress.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF8EA3C0),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
                 }
+
+                Text(
+                    text = "100% free — link your email inside Profile Settings anytime for reinstall-safe Postgres cloud sync.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF8EA3C0),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
         }
     }
-}
 
-@Composable
-private fun AuthHighlightRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(ClavioCoralSpark.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = ClavioCoralSpark,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA7B8D0)
-            )
-        }
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isResetLoading) showResetDialog = false },
+            title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your registered email address and Supabase will send a password reset link.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = resetEmail,
+                        onValueChange = { resetEmail = it },
+                        label = { Text("Email Address") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isResetLoading) return@Button
+                        isResetLoading = true
+                        scope.launch {
+                            onPasswordReset(resetEmail)
+                                .onSuccess {
+                                    showResetDialog = false
+                                    snackbarHostState.showSnackbar("Password reset link sent to ${resetEmail.trim()}")
+                                }
+                                .onFailure { err ->
+                                    snackbarHostState.showSnackbar(err.localizedMessage ?: "Failed to send reset link.")
+                                }
+                            isResetLoading = false
+                        }
+                    },
+                    enabled = !isResetLoading,
+                    colors = ButtonDefaults.buttonColors(containerColor = ClavioCoralSpark, contentColor = Color.White)
+                ) {
+                    Text(if (isResetLoading) "Sending..." else "Send Reset Link")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetDialog = false },
+                    enabled = !isResetLoading
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

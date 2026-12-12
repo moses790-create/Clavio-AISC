@@ -5,147 +5,184 @@ import com.example.data.MarkWeightage
 import com.example.data.NoteAiTool
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.android.Android
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "ClavioAiRepository"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+private const val PRIMARY_MODEL = "gemini-2.5-flash"
+private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 30_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
+private const val ACADEMIC_SYSTEM_PROMPT =
+    "You are Clavio, an expert university engineering professor and academic exam coach. " +
+        "Write clear, structured, exam-scoring answers tailored for undergraduate engineering and college exams. " +
+        "Use crisp Markdown headings (##), bullet lists (-), bold terms (**term**), and fenced code blocks (```) " +
+        "for equations, algorithms, or clean ASCII diagrams."
 
-class ClavioAiRepository {
-
-    private val academicSystemInstruction = content {
-        text(
-            "You are Clavio, an expert university engineering professor and academic exam coach. " +
-                "Write clear, structured, exam-scoring answers tailored for undergraduate engineering and college exams. " +
-                "Use crisp Markdown headings (##), bullet lists (-), bold terms (**term**), and fenced code blocks (```) " +
-                "for equations, algorithms, or clean ASCII diagrams."
-        )
+/**
+ * Direct Gemini REST API client powered by Ktor Android engine (Zero-Firebase).
+ * Sends the API key exclusively via the `x-goog-api-key` HTTP header (never in URLs or logs),
+ * streams exam answers & study tools via Server-Sent Events (`alt=sse`), and enforces
+ * structured JSON schema responses for practice quizzes.
+ */
+class ClavioAiRepository(
+    private val apiKeyProvider: () -> String
+) {
+    private val httpClient = HttpClient(Android) {
+        engine {
+            connectTimeout = 20_000
+            socketTimeout = 35_000
+        }
     }
 
-    private fun createTextModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            systemInstruction = academicSystemInstruction,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            }
-        )
-
-    private val primaryTextModel by lazy {
-        createTextModel("gemini-4-hydrogen", ThinkingLevel.LOW)
+    fun close() {
+        runCatching { httpClient.close() }
     }
 
-    private val fallbackTextModel by lazy {
-        createTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
-    }
-
-    private val quizResponseSchema = Schema.obj(
-        properties = mapOf(
-            "questions" to Schema.array(
-                description = "List of university-grade multiple choice questions",
-                items = Schema.obj(
-                    properties = mapOf(
-                        "question" to Schema.string(description = "Clear MCQ stem"),
-                        "options" to Schema.array(
-                            items = Schema.string(),
-                            description = "Exactly 4 concise answer options"
-                        ),
-                        "correctIndex" to Schema.integer(description = "Zero-based index (0..3) of the correct option"),
-                        "explanation" to Schema.string(description = "Step-by-step academic explanation for the correct answer"),
-                        "conceptTag" to Schema.string(description = "Short sub-topic name (2-5 words) for weak-topic tracking")
-                    )
-                )
+    private fun requireApiKey(): String {
+        val key = apiKeyProvider().trim()
+        if (key.length < 16 || key.startsWith("YOUR_", ignoreCase = true)) {
+            throw IllegalStateException(
+                "Gemini API key is not configured yet. Add GEMINI_API_KEY in AI Studio Secrets or enter it in Profile -> Backend & AI Settings."
             )
-        )
-    )
-
-    private fun createQuizModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = quizResponseSchema
-                maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            }
-        )
-
-    private val primaryQuizModel by lazy {
-        createQuizModel("gemini-4-hydrogen", ThinkingLevel.LOW)
-    }
-
-    private val fallbackQuizModel by lazy {
-        createQuizModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
+        return key
     }
+
+    private fun isTransientStatus(statusCode: Int): Boolean =
+        statusCode == 429 || statusCode == 500 || statusCode == 503 || statusCode == 504
 
     private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
+        block: suspend (modelName: String, apiKey: String) -> T
     ): T {
+        val apiKey = requireApiKey()
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(PRIMARY_MODEL, apiKey) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        } catch (e: TransientGeminiException) {
+            Log.w(TAG, "Primary model hit transient error (${e.statusCode}); falling back to $FALLBACK_MODEL")
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(FALLBACK_MODEL, apiKey) }
+    }
+
+    private class TransientGeminiException(val statusCode: Int, message: String) : Exception(message)
+
+    private fun buildTextRequestBody(prompt: String): String {
+        val root = JSONObject()
+        root.put(
+            "system_instruction",
+            JSONObject().put(
+                "parts",
+                JSONArray().put(JSONObject().put("text", ACADEMIC_SYSTEM_PROMPT))
+            )
+        )
+        root.put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            )
+        )
+        root.put(
+            "generationConfig",
+            JSONObject()
+                .put("temperature", 0.4)
+                .put("maxOutputTokens", 4096)
+        )
+        return root.toString()
+    }
+
+    private fun extractCandidateText(jsonPayload: String): String {
+        val obj = JSONObject(jsonPayload)
+        val candidates = obj.optJSONArray("candidates") ?: return ""
+        if (candidates.length() == 0) return ""
+        val content = candidates.getJSONObject(0).optJSONObject("content") ?: return ""
+        val parts = content.optJSONArray("parts") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i)
+            val text = part?.optString("text").orEmpty()
+            if (text.isNotEmpty()) sb.append(text)
+        }
+        return sb.toString()
+    }
+
+    private fun parseApiErrorMessage(statusCode: Int, rawBody: String): String {
+        val serverMsg = runCatching {
+            JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("")
+        return when {
+            statusCode == 400 && serverMsg.contains("API key", ignoreCase = true) ->
+                "Invalid Gemini API key. Check your key in Profile -> Backend & AI Settings."
+            statusCode == 401 || statusCode == 403 ->
+                "Gemini API key was rejected ($statusCode). Verify your key in Profile Settings."
+            statusCode == 429 ->
+                "Gemini rate limit reached. Please wait a few seconds and try again."
+            serverMsg.isNotBlank() -> serverMsg.take(180)
+            else -> "Gemini request failed (HTTP $statusCode). Please try again."
+        }
+    }
+
+    private suspend fun streamGeminiPrompt(
+        prompt: String,
+        onChunk: (String) -> Unit
+    ): String = runWithFallback { modelName, apiKey ->
+        val accumulated = StringBuilder()
+        val bodyJson = buildTextRequestBody(prompt)
+        httpClient.preparePost("$GEMINI_API_BASE/$modelName:streamGenerateContent?alt=sse") {
+            header("x-goog-api-key", apiKey)
+            contentType(ContentType.Application.Json)
+            setBody(bodyJson)
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                val errBody = runCatching { response.bodyAsText() }.getOrDefault("")
+                val friendly = parseApiErrorMessage(response.status.value, errBody)
+                if (isTransientStatus(response.status.value)) {
+                    throw TransientGeminiException(response.status.value, friendly)
+                }
+                throw IllegalStateException(friendly)
+            }
+
+            val channel = response.bodyAsChannel()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                if (line.startsWith("data:")) {
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isNotEmpty() && data != "[DONE]") {
+                        val delta = runCatching { extractCandidateText(data) }.getOrDefault("")
+                        if (delta.isNotEmpty()) {
+                            accumulated.append(delta)
+                            onChunk(accumulated.toString())
+                        }
+                    }
+                }
+            }
+        }
+        accumulated.toString()
     }
 
     suspend fun streamExamAnswer(
@@ -198,17 +235,7 @@ class ClavioAiRepository {
             $formatInstruction
         """.trimIndent()
 
-        return runWithFallback(primaryTextModel, fallbackTextModel) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString()
-        }
+        return streamGeminiPrompt(prompt, onChunk)
     }
 
     suspend fun streamNoteStudyTool(
@@ -240,17 +267,7 @@ class ClavioAiRepository {
             Task: $taskDirective
         """.trimIndent()
 
-        return runWithFallback(primaryTextModel, fallbackTextModel) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString()
-        }
+        return streamGeminiPrompt(prompt, onChunk)
     }
 
     suspend fun generatePracticeQuiz(
@@ -280,19 +297,92 @@ class ClavioAiRepository {
             - Provide a concise conceptTag (2-5 words) describing the specific concept tested.
         """.trimIndent()
 
-        val jsonString = runWithFallback(primaryQuizModel, fallbackQuizModel) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val quizSchema = JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject().put(
+                    "questions",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "OBJECT")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("question", JSONObject().put("type", "STRING"))
+                                        .put(
+                                            "options",
+                                            JSONObject()
+                                                .put("type", "ARRAY")
+                                                .put("items", JSONObject().put("type", "STRING"))
+                                        )
+                                        .put("correctIndex", JSONObject().put("type", "INTEGER"))
+                                        .put("explanation", JSONObject().put("type", "STRING"))
+                                        .put("conceptTag", JSONObject().put("type", "STRING"))
+                                )
+                                .put(
+                                    "required",
+                                    JSONArray()
+                                        .put("question")
+                                        .put("options")
+                                        .put("correctIndex")
+                                        .put("explanation")
+                                        .put("conceptTag")
+                                )
+                        )
+                )
+            )
+            .put("required", JSONArray().put("questions"))
+
+        val requestBody = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", quizSchema)
+                    .put("maxOutputTokens", 8192)
+            )
+            .toString()
+
+        val jsonString = runWithFallback { modelName, apiKey ->
+            val response = httpClient.post("$GEMINI_API_BASE/$modelName:generateContent") {
+                header("x-goog-api-key", apiKey)
+                contentType(ContentType.Application.Json)
+                setBody(requestBody)
             }
-            buffer.toString()
+            val rawText = response.bodyAsText()
+            if (!response.status.isSuccess()) {
+                val friendly = parseApiErrorMessage(response.status.value, rawText)
+                if (isTransientStatus(response.status.value)) {
+                    throw TransientGeminiException(response.status.value, friendly)
+                }
+                throw IllegalStateException(friendly)
+            }
+            extractCandidateText(rawText)
         }
 
         if (jsonString.isBlank()) {
             throw IllegalStateException("AI returned an empty quiz response.")
         }
 
-        val root = JSONObject(jsonString)
+        val cleanedJson = jsonString.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+
+        val root = JSONObject(cleanedJson)
         val arr = root.getJSONArray("questions")
         val questions = mutableListOf<QuizQuestion>()
         for (i in 0 until arr.length()) {

@@ -16,6 +16,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.example.BuildConfig
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,9 +25,54 @@ private val Context.clavioPrefsDataStore: DataStore<Preferences> by preferencesD
     name = "clavio_user_preferences"
 )
 
+data class BackendConfig(
+    val customSupabaseUrl: String = "",
+    val customSupabaseAnonKey: String = "",
+    val customGeminiApiKey: String = ""
+) {
+    private fun String.cleanConfiguredValue(): String {
+        val trimmed = trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("YOUR_", ignoreCase = true)) return ""
+        if (trimmed.endsWith("_DEFAULT_VALUE", ignoreCase = true)) return ""
+        return trimmed
+    }
+
+    val effectiveSupabaseUrl: String
+        get() = customSupabaseUrl.cleanConfiguredValue()
+            .ifBlank { BuildConfig.SUPABASE_URL.cleanConfiguredValue() }
+            .trimEnd('/')
+
+    val effectiveSupabaseAnonKey: String
+        get() = customSupabaseAnonKey.cleanConfiguredValue()
+            .ifBlank { BuildConfig.SUPABASE_ANON_KEY.cleanConfiguredValue() }
+
+    val effectiveGeminiApiKey: String
+        get() = customGeminiApiKey.cleanConfiguredValue()
+            .ifBlank { BuildConfig.GEMINI_API_KEY.cleanConfiguredValue() }
+
+    val isSupabaseConfigured: Boolean
+        get() = effectiveSupabaseUrl.startsWith("https://", ignoreCase = true) &&
+            effectiveSupabaseUrl.length > 12 &&
+            effectiveSupabaseAnonKey.length >= 20
+
+    val isGeminiConfigured: Boolean
+        get() = effectiveGeminiApiKey.length >= 16
+
+    val hasBuildConfigSupabase: Boolean
+        get() = BuildConfig.SUPABASE_URL.cleanConfiguredValue().startsWith("https://", ignoreCase = true) &&
+            BuildConfig.SUPABASE_ANON_KEY.cleanConfiguredValue().length >= 20
+
+    val hasBuildConfigGemini: Boolean
+        get() = BuildConfig.GEMINI_API_KEY.cleanConfiguredValue().length >= 16
+}
+
 class PreferencesRepository(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val guestModeKey = booleanPreferencesKey("is_guest_mode")
+    private val supabaseUrlKey = stringPreferencesKey("custom_supabase_url")
+    private val supabaseAnonKeyKey = stringPreferencesKey("custom_supabase_anon_key")
+    private val geminiApiKeyKey = stringPreferencesKey("custom_gemini_api_key")
 
     val themeMode: Flow<ThemeMode> = context.clavioPrefsDataStore.data.map { prefs ->
         val saved = prefs[themeModeKey]
@@ -35,6 +81,14 @@ class PreferencesRepository(private val context: Context) {
 
     val isGuestMode: Flow<Boolean> = context.clavioPrefsDataStore.data.map { prefs ->
         prefs[guestModeKey] ?: false
+    }
+
+    val backendConfig: Flow<BackendConfig> = context.clavioPrefsDataStore.data.map { prefs ->
+        BackendConfig(
+            customSupabaseUrl = prefs[supabaseUrlKey].orEmpty(),
+            customSupabaseAnonKey = prefs[supabaseAnonKeyKey].orEmpty(),
+            customGeminiApiKey = prefs[geminiApiKeyKey].orEmpty()
+        )
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -46,6 +100,26 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setGuestMode(enabled: Boolean) {
         context.clavioPrefsDataStore.edit { prefs ->
             prefs[guestModeKey] = enabled
+        }
+    }
+
+    suspend fun saveBackendOverrides(
+        supabaseUrl: String,
+        supabaseAnonKey: String,
+        geminiApiKey: String
+    ) {
+        context.clavioPrefsDataStore.edit { prefs ->
+            prefs[supabaseUrlKey] = supabaseUrl.trim().trimEnd('/')
+            prefs[supabaseAnonKeyKey] = supabaseAnonKey.trim()
+            prefs[geminiApiKeyKey] = geminiApiKey.trim()
+        }
+    }
+
+    suspend fun clearBackendOverrides() {
+        context.clavioPrefsDataStore.edit { prefs ->
+            prefs.remove(supabaseUrlKey)
+            prefs.remove(supabaseAnonKeyKey)
+            prefs.remove(geminiApiKeyKey)
         }
     }
 }

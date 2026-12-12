@@ -54,8 +54,15 @@ sealed interface QuizPlayerUiState {
 }
 
 class AiStudioViewModel(
-    private val aiRepository: ClavioAiRepository = ClavioAiRepository()
+    apiKeyProvider: () -> String
 ) : ViewModel() {
+
+    private val aiRepository = ClavioAiRepository(apiKeyProvider)
+
+    override fun onCleared() {
+        super.onCleared()
+        aiRepository.close()
+    }
 
     // ---- Exam Answer Writer State ----
     private val _answerSubject = MutableStateFlow("")

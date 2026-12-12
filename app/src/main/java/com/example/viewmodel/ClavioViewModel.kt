@@ -9,7 +9,6 @@ import com.example.data.QuizResult
 import com.example.data.RevisionTask
 import com.example.data.StudentProfile
 import com.example.data.StudyNote
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,8 +48,7 @@ data class ClavioDashboardSummary(
 
     val dailyProgressCompleted: Int
         get() = completedTasksCount + quizResults.count { result ->
-            val ts = result.createdAt?.toDate()?.time ?: 0L
-            System.currentTimeMillis() - ts < 86_400_000L
+            System.currentTimeMillis() - result.createdAtMillis < 86_400_000L
         }
 
     val dailyGoalFraction: Float
@@ -92,17 +90,16 @@ class ClavioViewModel(
     private val _noteSearchQuery = MutableStateFlow("")
     val noteSearchQuery: StateFlow<String> = _noteSearchQuery.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     private fun <T> kotlinx.coroutines.flow.Flow<T>.toDataState(
         fallbackError: String
     ): StateFlow<DataState<T>> =
         map<T, DataState<T>> { DataState.Success(it) }
             .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                emit(DataState.Error(rootError.message ?: fallbackError))
+                if (error is CancellationException) throw error
+                emit(DataState.Error(error.message ?: fallbackError))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -153,6 +150,25 @@ class ClavioViewModel(
     init {
         viewModelScope.launch {
             repository.ensureProfileInitialized(defaultDisplayName)
+                .onFailure { err ->
+                    if (!repository.isLocalGuestMode) {
+                        postMessage(err.localizedMessage ?: "Connected — run supabase_schema.sql in Supabase SQL Editor.")
+                    }
+                }
+        }
+    }
+
+    fun syncNow() {
+        if (repository.isLocalGuestMode) {
+            postMessage("Local offline mode active — connect Supabase in Profile Settings for cloud sync.")
+            return
+        }
+        viewModelScope.launch {
+            _isSyncing.value = true
+            repository.refreshFromCloud()
+                .onSuccess { postMessage("Synced with Supabase Postgres") }
+                .onFailure { err -> postMessage(err.localizedMessage ?: "Supabase sync failed") }
+            _isSyncing.value = false
         }
     }
 
@@ -189,7 +205,7 @@ class ClavioViewModel(
             ).onSuccess {
                 postMessage(
                     if (repository.isLocalGuestMode) "Profile saved locally on this device"
-                    else "Profile updated & synced to cloud"
+                    else "Profile updated & synced to Supabase"
                 )
             }.onFailure { e ->
                 postMessage(e.localizedMessage ?: "Failed to update profile")
@@ -340,8 +356,8 @@ class ClavioViewModel(
             repository.importBackupJson(jsonText)
                 .onSuccess { count ->
                     postMessage(
-                        if (repository.isLocalGuestMode) "Restored $count items to local guest workspace"
-                        else "Restored $count items from backup to Cloud Firestore"
+                        if (repository.isLocalGuestMode) "Restored $count items to local offline workspace"
+                        else "Restored $count items from backup to Supabase"
                     )
                 }
                 .onFailure { e ->

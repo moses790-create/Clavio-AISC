@@ -1,10 +1,7 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 val ALL_SEMESTERS = listOf(
     "Sem 1", "Sem 2", "Sem 3", "Sem 4",
@@ -52,6 +49,7 @@ enum class QuizDifficulty(val label: String) {
     HARD("Hard")
 }
 
+@Serializable
 data class QuizQuestion(
     val question: String,
     val options: List<String>,
@@ -60,61 +58,57 @@ data class QuizQuestion(
     val conceptTag: String
 )
 
-@Keep
-@IgnoreExtraProperties
+@Serializable
 data class StudentProfile(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val studentName: String = "Engineering Scholar",
-    val college: String = "",
-    val department: String = "Computer Science & Engineering",
-    val semester: String = "Sem 5",
-    val streakDays: Int = 1,
-    val dailyGoalTarget: Int = 5,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("student_name") val studentName: String = "Engineering Scholar",
+    @SerialName("college") val college: String = "",
+    @SerialName("department") val department: String = "Computer Science & Engineering",
+    @SerialName("semester") val semester: String = "Sem 5",
+    @SerialName("streak_days") val streakDays: Int = 1,
+    @SerialName("daily_goal_target") val dailyGoalTarget: Int = 5,
+    @SerialName("created_at_millis") val createdAtMillis: Long = System.currentTimeMillis(),
+    @SerialName("updated_at_millis") val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
+@Serializable
 data class StudyNote(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val title: String = "",
-    val subject: String = "",
-    val semester: String = "Sem 5",
-    val content: String = "",
-    val keyFormulas: String = "",
-    val pdfUri: String? = null,
-    val pdfDisplayName: String? = null,
-    val aiSummary: String? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @SerialName("id") val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("title") val title: String = "",
+    @SerialName("subject") val subject: String = "",
+    @SerialName("semester") val semester: String = "Sem 5",
+    @SerialName("content") val content: String = "",
+    @SerialName("key_formulas") val keyFormulas: String = "",
+    @SerialName("pdf_uri") val pdfUri: String? = null,
+    @SerialName("pdf_display_name") val pdfDisplayName: String? = null,
+    @SerialName("ai_summary") val aiSummary: String? = null,
+    @SerialName("created_at_millis") val createdAtMillis: Long = System.currentTimeMillis(),
+    @SerialName("updated_at_millis") val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
+@Serializable
 data class ExamPlan(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val subject: String = "",
-    val examDateMillis: Long = System.currentTimeMillis() + 14L * 86_400_000L,
-    val targetGrade: String = "A+",
-    val semester: String = "Sem 5",
-    val unit1Done: Boolean = false,
-    val unit2Done: Boolean = false,
-    val unit3Done: Boolean = false,
-    val unit4Done: Boolean = false,
-    val unit5Done: Boolean = false,
-    val unitNames: List<String> = listOf(
+    @SerialName("id") val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("subject") val subject: String = "",
+    @SerialName("exam_date_millis") val examDateMillis: Long = System.currentTimeMillis() + 14L * 86_400_000L,
+    @SerialName("target_grade") val targetGrade: String = "A+",
+    @SerialName("semester") val semester: String = "Sem 5",
+    @SerialName("unit1_done") val unit1Done: Boolean = false,
+    @SerialName("unit2_done") val unit2Done: Boolean = false,
+    @SerialName("unit3_done") val unit3Done: Boolean = false,
+    @SerialName("unit4_done") val unit4Done: Boolean = false,
+    @SerialName("unit5_done") val unit5Done: Boolean = false,
+    @SerialName("unit_names") val unitNames: List<String> = listOf(
         "Unit 1: Fundamentals",
         "Unit 2: Core Theory",
         "Unit 3: Design & Analysis",
         "Unit 4: Advanced Systems",
         "Unit 5: Applications & Case Studies"
     ),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @SerialName("created_at_millis") val createdAtMillis: Long = System.currentTimeMillis(),
+    @SerialName("updated_at_millis") val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val completedUnitsCount: Int
         get() = listOf(unit1Done, unit2Done, unit3Done, unit4Done, unit5Done).count { it }
@@ -123,31 +117,29 @@ data class ExamPlan(
         get() = completedUnitsCount / 5f
 }
 
-@Keep
-@IgnoreExtraProperties
+@Serializable
 data class RevisionTask(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val title: String = "",
-    val subject: String = "",
-    val completed: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @SerialName("id") val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("title") val title: String = "",
+    @SerialName("subject") val subject: String = "",
+    @SerialName("completed") val completed: Boolean = false,
+    @SerialName("created_at_millis") val createdAtMillis: Long = System.currentTimeMillis(),
+    @SerialName("updated_at_millis") val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
+@Serializable
 data class QuizResult(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val subject: String = "",
-    val topic: String = "",
-    val difficulty: String = "University Exam",
-    val correctCount: Int = 0,
-    val totalCount: Int = 5,
-    val weakTopics: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @SerialName("id") val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("subject") val subject: String = "",
+    @SerialName("topic") val topic: String = "",
+    @SerialName("difficulty") val difficulty: String = "University Exam",
+    @SerialName("correct_count") val correctCount: Int = 0,
+    @SerialName("total_count") val totalCount: Int = 5,
+    @SerialName("weak_topics") val weakTopics: List<String> = emptyList(),
+    @SerialName("created_at_millis") val createdAtMillis: Long = System.currentTimeMillis(),
+    @SerialName("updated_at_millis") val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val accuracyPercent: Int
         get() = if (totalCount > 0) ((correctCount * 100f) / totalCount).toInt() else 0

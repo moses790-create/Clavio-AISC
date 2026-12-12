@@ -38,7 +38,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -46,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -54,18 +54,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.ClavioRepository
+import com.example.data.ClavioStudyStore
 import com.example.data.LocalGuestRepository
+import com.example.data.SupabaseStudyRepository
+import com.example.data.local.BackendConfig
 import com.example.data.local.ClavioLocalDatabase
 import com.example.data.local.PreferencesRepository
-import com.example.firebase.configureAppCheck
-import com.example.firebase.onGoogleSignInClicked
-import com.example.firebase.signOutUser
+import com.example.supabase.EmailSignUpOutcome
+import com.example.supabase.GuestSignInOutcome
+import com.example.supabase.SupabaseClientManager
+import com.example.supabase.SupabaseSessionState
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeScreen
@@ -77,9 +79,7 @@ import com.example.ui.theme.ClavioTheme
 import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.AiStudioViewModel
 import com.example.viewmodel.ClavioViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
+import io.github.jan.supabase.SupabaseClient
 import kotlinx.coroutines.launch
 
 enum class ClavioDestination(
@@ -99,16 +99,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent BEFORE Compose UI or ViewModels
-        configureAppCheck(this, intent)
-
         enableEdgeToEdge()
 
         setContent {
             val context = LocalContext.current
             val prefsRepo = remember(context) { PreferencesRepository(context.applicationContext) }
             val themeMode by prefsRepo.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
-            val isGuestMode by prefsRepo.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
+            val isLocalGuestMode by prefsRepo.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
+            val backendConfig by prefsRepo.backendConfig.collectAsStateWithLifecycle(initialValue = BackendConfig())
             val scope = rememberCoroutineScope()
 
             ClavioTheme(themeMode = themeMode) {
@@ -119,7 +117,8 @@ class MainActivity : ComponentActivity() {
                     ClavioAppRoot(
                         prefsRepo = prefsRepo,
                         themeMode = themeMode,
-                        isGuestMode = isGuestMode,
+                        isLocalGuestMode = isLocalGuestMode,
+                        backendConfig = backendConfig,
                         onThemeModeChange = { newMode ->
                             scope.launch { prefsRepo.setThemeMode(newMode) }
                         }
@@ -134,101 +133,192 @@ class MainActivity : ComponentActivity() {
 private fun ClavioAppRoot(
     prefsRepo: PreferencesRepository,
     themeMode: ThemeMode,
-    isGuestMode: Boolean,
+    isLocalGuestMode: Boolean,
+    backendConfig: BackendConfig,
     onThemeModeChange: (ThemeMode) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val guestRepository = remember(context) { LocalGuestRepository(context.applicationContext) }
+    val supabaseManager = remember { SupabaseClientManager() }
+    val sessionState by supabaseManager.sessionState.collectAsStateWithLifecycle()
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var pendingSyncNotice by remember { mutableStateOf<String?>(null) }
+    var pendingBannerMessage by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
-        }
+    // Dynamically initialize or reconnect SupabaseClient whenever URL or Anon Key changes
+    LaunchedEffect(backendConfig.effectiveSupabaseUrl, backendConfig.effectiveSupabaseAnonKey) {
+        supabaseManager.applyConfig(backendConfig)
     }
 
-    // Automatically migrate any local guest workspace data whenever a Google user signs in
-    LaunchedEffect(currentUser?.uid) {
-        val signedInUser = currentUser ?: return@LaunchedEffect
+    // Automatically migrate local offline guest data whenever a Supabase session becomes active
+    val authenticatedSession = sessionState as? SupabaseSessionState.Authenticated
+    LaunchedEffect(authenticatedSession?.userId) {
+        val activeSession = authenticatedSession ?: return@LaunchedEffect
+        val client = supabaseManager.currentClient ?: return@LaunchedEffect
         prefsRepo.setGuestMode(false)
         val migrationJson = guestRepository.exportMigrationJsonIfHasData()
         if (!migrationJson.isNullOrBlank()) {
             val dao = ClavioLocalDatabase.getInstance(context.applicationContext).localStudyDao()
-            val cloudRepo = ClavioRepository(context.applicationContext, dao)
+            val cloudRepo = SupabaseStudyRepository(client, activeSession.userId, dao)
+            cloudRepo.ensureProfileInitialized(activeSession.email?.substringBefore("@") ?: "Engineering Scholar")
             cloudRepo.importBackupJson(migrationJson).onSuccess { count ->
                 guestRepository.clearGuestWorkspace()
                 if (count > 0) {
-                    pendingSyncNotice = "Signed in as ${signedInUser.displayName ?: "Google user"}! Synced $count guest items to Cloud Firestore."
+                    pendingBannerMessage = "Connected to Supabase! Synced $count local items to Postgres."
                 }
             }
         }
     }
 
-    val user = currentUser
+    val latestConfig by rememberUpdatedState(backendConfig)
+
     when {
-        user != null -> {
-            val uid = user.uid
-            val displayName = user.displayName ?: user.email?.substringBefore("@") ?: "Engineering Scholar"
-            key("cloud_$uid") {
+        authenticatedSession != null && supabaseManager.currentClient != null -> {
+            val client = supabaseManager.currentClient!!
+            val uid = authenticatedSession.userId
+            val displayName = authenticatedSession.email?.substringBefore("@")
+                ?: if (authenticatedSession.isAnonymous) "Guest Scholar" else "Engineering Scholar"
+
+            key("supabase_$uid") {
                 ClavioWorkspaceShell(
-                    sessionKey = "cloud_$uid",
-                    isGuestMode = false,
+                    sessionKey = "supabase_$uid",
+                    isLocalOfflineMode = false,
+                    isAnonymousCloudGuest = authenticatedSession.isAnonymous,
+                    accountEmail = authenticatedSession.email,
                     defaultDisplayName = displayName,
+                    supabaseClient = client,
+                    supabaseUserId = uid,
                     guestRepository = guestRepository,
-                    authScope = scope,
+                    backendConfig = backendConfig,
+                    geminiApiKeyProvider = { latestConfig.effectiveGeminiApiKey },
                     themeMode = themeMode,
-                    initialBannerMessage = pendingSyncNotice,
-                    onConsumeBannerMessage = { pendingSyncNotice = null },
+                    initialBannerMessage = pendingBannerMessage,
+                    onConsumeBannerMessage = { pendingBannerMessage = null },
                     onThemeModeChange = onThemeModeChange,
-                    onGuestUpgradedToGoogle = {},
-                    onExitGuestToWelcome = {},
-                    onSignedOut = {
-                        scope.launch { prefsRepo.setGuestMode(false) }
-                        currentUser = null
+                    onLinkAccount = { email, password ->
+                        supabaseManager.linkAnonymousAccountWithEmail(email, password)
+                    },
+                    onSaveBackendConfig = { url, anonKey, geminiKey ->
+                        scope.launch {
+                            prefsRepo.saveBackendOverrides(url, anonKey, geminiKey)
+                            pendingBannerMessage = "Backend & AI configuration saved."
+                        }
+                    },
+                    onResetBackendConfig = {
+                        scope.launch {
+                            prefsRepo.clearBackendOverrides()
+                            pendingBannerMessage = "Reset backend settings to AI Studio Secrets defaults."
+                        }
+                    },
+                    onExitOfflineToWelcome = {},
+                    onSignOut = {
+                        scope.launch {
+                            supabaseManager.signOut()
+                            prefsRepo.setGuestMode(false)
+                        }
                     }
                 )
             }
         }
 
-        isGuestMode -> {
-            key("guest_local") {
+        isLocalGuestMode -> {
+            key("guest_offline") {
                 ClavioWorkspaceShell(
-                    sessionKey = "guest_local",
-                    isGuestMode = true,
+                    sessionKey = "guest_offline",
+                    isLocalOfflineMode = true,
+                    isAnonymousCloudGuest = false,
+                    accountEmail = null,
                     defaultDisplayName = "Guest Scholar",
+                    supabaseClient = null,
+                    supabaseUserId = null,
                     guestRepository = guestRepository,
-                    authScope = scope,
+                    backendConfig = backendConfig,
+                    geminiApiKeyProvider = { latestConfig.effectiveGeminiApiKey },
                     themeMode = themeMode,
-                    initialBannerMessage = null,
-                    onConsumeBannerMessage = {},
+                    initialBannerMessage = pendingBannerMessage,
+                    onConsumeBannerMessage = { pendingBannerMessage = null },
                     onThemeModeChange = onThemeModeChange,
-                    onGuestUpgradedToGoogle = {
-                        currentUser = Firebase.auth.currentUser
+                    onLinkAccount = { email, password ->
+                        if (!supabaseManager.isConfigured) {
+                            Result.failure(
+                                IllegalStateException("Enter your Supabase URL & Anon Key in the configuration card below first.")
+                            )
+                        } else {
+                            // Try sign-up first; if account already exists, sign in
+                            val signUpRes = supabaseManager.signUpWithEmail(email, password)
+                            signUpRes.fold(
+                                onSuccess = { outcome ->
+                                    when (outcome) {
+                                        is EmailSignUpOutcome.SignedIn ->
+                                            Result.success("Account linked! Migrating local notes to Supabase Postgres...")
+                                        is EmailSignUpOutcome.ConfirmationRequired ->
+                                            Result.success("Account created! Verify ${outcome.email} in your inbox, then sign in.")
+                                    }
+                                },
+                                onFailure = { err ->
+                                    if (err.message?.contains("already exists", ignoreCase = true) == true) {
+                                        supabaseManager.signInWithEmail(email, password).map {
+                                            "Signed in! Migrating local notes to Supabase Postgres..."
+                                        }
+                                    } else {
+                                        Result.failure(err)
+                                    }
+                                }
+                            )
+                        }
                     },
-                    onExitGuestToWelcome = {
+                    onSaveBackendConfig = { url, anonKey, geminiKey ->
+                        scope.launch {
+                            prefsRepo.saveBackendOverrides(url, anonKey, geminiKey)
+                            pendingBannerMessage = "Backend & AI configuration saved."
+                        }
+                    },
+                    onResetBackendConfig = {
+                        scope.launch {
+                            prefsRepo.clearBackendOverrides()
+                            pendingBannerMessage = "Reset backend settings to AI Studio Secrets defaults."
+                        }
+                    },
+                    onExitOfflineToWelcome = {
                         scope.launch { prefsRepo.setGuestMode(false) }
                     },
-                    onSignedOut = {}
+                    onSignOut = {
+                        scope.launch { prefsRepo.setGuestMode(false) }
+                    }
                 )
             }
         }
 
         else -> {
             AuthScreen(
-                onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
-                },
-                onContinueAsGuest = {
+                isSupabaseConfigured = backendConfig.isSupabaseConfigured,
+                onSkipOffline = {
                     scope.launch {
                         prefsRepo.setGuestMode(true)
+                        pendingBannerMessage = "Studying in Local Offline Mode — connect Supabase anytime in Profile."
                     }
+                },
+                onContinueAsGuest = {
+                    when (val outcome = supabaseManager.signInAsGuest()) {
+                        is GuestSignInOutcome.SupabaseAnonymous -> {
+                            pendingBannerMessage = "Signed in as Supabase Guest — link an email in Profile for reinstall backup."
+                            null
+                        }
+                        is GuestSignInOutcome.LocalOfflineFallback -> {
+                            prefsRepo.setGuestMode(true)
+                            pendingBannerMessage = outcome.reason
+                            null
+                        }
+                    }
+                },
+                onEmailSignIn = { email, password ->
+                    supabaseManager.signInWithEmail(email, password)
+                },
+                onEmailSignUp = { email, password ->
+                    supabaseManager.signUpWithEmail(email, password)
+                },
+                onPasswordReset = { email ->
+                    supabaseManager.sendPasswordReset(email)
                 }
             )
         }
@@ -238,31 +328,36 @@ private fun ClavioAppRoot(
 @Composable
 private fun ClavioWorkspaceShell(
     sessionKey: String,
-    isGuestMode: Boolean,
+    isLocalOfflineMode: Boolean,
+    isAnonymousCloudGuest: Boolean,
+    accountEmail: String?,
     defaultDisplayName: String,
+    supabaseClient: SupabaseClient?,
+    supabaseUserId: String?,
     guestRepository: LocalGuestRepository,
-    authScope: kotlinx.coroutines.CoroutineScope,
+    backendConfig: BackendConfig,
+    geminiApiKeyProvider: () -> String,
     themeMode: ThemeMode,
     initialBannerMessage: String?,
     onConsumeBannerMessage: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onGuestUpgradedToGoogle: () -> Unit,
-    onExitGuestToWelcome: () -> Unit,
-    onSignedOut: () -> Unit
+    onLinkAccount: suspend (email: String, password: String) -> Result<String>,
+    onSaveBackendConfig: (supabaseUrl: String, supabaseAnonKey: String, geminiApiKey: String) -> Unit,
+    onResetBackendConfig: () -> Unit,
+    onExitOfflineToWelcome: () -> Unit,
+    onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val clavioViewModel: ClavioViewModel = viewModel(
         key = "clavio_$sessionKey",
         factory = viewModelFactory {
             initializer {
-                val store = if (isGuestMode) {
+                val store: ClavioStudyStore = if (isLocalOfflineMode || supabaseClient == null || supabaseUserId.isNullOrBlank()) {
                     guestRepository
                 } else {
                     val dao = ClavioLocalDatabase.getInstance(context.applicationContext).localStudyDao()
-                    ClavioRepository(context.applicationContext, dao)
+                    SupabaseStudyRepository(supabaseClient, supabaseUserId, dao)
                 }
                 ClavioViewModel(
                     repository = store,
@@ -275,19 +370,18 @@ private fun ClavioWorkspaceShell(
     val aiViewModel: AiStudioViewModel = viewModel(
         key = "ai_$sessionKey",
         factory = viewModelFactory {
-            initializer { AiStudioViewModel() }
+            initializer { AiStudioViewModel(apiKeyProvider = geminiApiKeyProvider) }
         }
     )
 
     val dashboard by clavioViewModel.dashboardState.collectAsStateWithLifecycle()
+    val isSyncing by clavioViewModel.isSyncing.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentDestination by rememberSaveable { mutableStateOf(ClavioDestination.HOME) }
     var aiInitialMode by rememberSaveable { mutableIntStateOf(0) }
     var triggerPdfPickerOnNotes by remember { mutableStateOf(false) }
-    var isUpgradingWithGoogle by remember { mutableStateOf(false) }
 
-    // Return to Home tab when pressing back on any secondary tab
     BackHandler(enabled = currentDestination != ClavioDestination.HOME) {
         currentDestination = ClavioDestination.HOME
     }
@@ -311,30 +405,6 @@ private fun ClavioWorkspaceShell(
         }
     }
 
-    fun launchGuestGoogleUpgrade() {
-        if (isUpgradingWithGoogle) return
-        isUpgradingWithGoogle = true
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isUpgradingWithGoogle = false
-                onGuestUpgradedToGoogle()
-            },
-            onAuthError = { msg ->
-                isUpgradingWithGoogle = false
-                scope.launch { snackbarHostState.showSnackbar(msg) }
-            },
-            scope = authScope,
-            onAuthCancelled = {
-                isUpgradingWithGoogle = false
-                scope.launch {
-                    snackbarHostState.showSnackbar("Google Sign-In cancelled. Staying in Guest Mode.")
-                }
-            }
-        )
-    }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
@@ -344,9 +414,9 @@ private fun ClavioWorkspaceShell(
                     ClavioDestination.HOME -> {
                         HomeScreen(
                             dashboard = dashboard,
-                            isGuestMode = isGuestMode,
-                            isSigningIn = isUpgradingWithGoogle,
-                            onSignInWithGoogle = ::launchGuestGoogleUpgrade,
+                            isLocalOfflineMode = isLocalOfflineMode,
+                            isAnonymousCloudGuest = isAnonymousCloudGuest,
+                            onOpenAccountSettings = { currentDestination = ClavioDestination.PROFILE },
                             onOpenAiWriter = {
                                 aiInitialMode = 0
                                 currentDestination = ClavioDestination.AI_TUTOR
@@ -418,22 +488,22 @@ private fun ClavioWorkspaceShell(
                         ProfileScreen(
                             profile = dashboard.profile,
                             themeMode = themeMode,
-                            isGuestMode = isGuestMode,
-                            isSigningIn = isUpgradingWithGoogle,
-                            onSignInWithGoogle = ::launchGuestGoogleUpgrade,
-                            onExitGuestToWelcome = onExitGuestToWelcome,
+                            backendConfig = backendConfig,
+                            isLocalOfflineMode = isLocalOfflineMode,
+                            isAnonymousCloudGuest = isAnonymousCloudGuest,
+                            accountEmail = accountEmail,
+                            isSyncing = isSyncing,
+                            onSyncNow = clavioViewModel::syncNow,
+                            onLinkAccount = onLinkAccount,
+                            onSaveBackendConfig = onSaveBackendConfig,
+                            onResetBackendConfig = onResetBackendConfig,
+                            onExitOfflineToWelcome = onExitOfflineToWelcome,
                             onSaveProfile = clavioViewModel::saveProfile,
                             onThemeModeChange = onThemeModeChange,
                             onExportBackupJson = clavioViewModel::exportBackupJson,
                             onImportBackupJson = clavioViewModel::importBackupJson,
                             onShowMessage = clavioViewModel::postMessage,
-                            onSignOut = {
-                                signOutUser(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSignOutComplete = onSignedOut
-                                )
-                            }
+                            onSignOut = onSignOut
                         )
                     }
                 }

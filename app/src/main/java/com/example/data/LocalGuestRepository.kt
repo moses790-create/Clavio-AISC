@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
-import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -14,7 +13,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Date
 import java.util.UUID
 
 private const val GUEST_TAG = "LocalGuestRepo"
@@ -22,9 +20,9 @@ private const val GUEST_USER_ID = "guest_local"
 private const val GUEST_WORKSPACE_FILENAME = "clavio_guest_workspace.json"
 
 /**
- * Local-only study workspace used when a student chooses "Skip" or "Continue as Guest".
- * Persists all profile edits, notes, exams, revision tasks, and quiz analytics to an
- * app-private JSON file so work survives app restarts without ever touching Cloud Firestore.
+ * Local-only offline study workspace used when a student chooses "Skip", starts offline,
+ * or launches Clavio before Supabase credentials are configured.
+ * Persists all data atomically to an app-private JSON file with zero network dependencies.
  */
 class LocalGuestRepository(context: Context) : ClavioStudyStore {
 
@@ -47,7 +45,6 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     }
 
     private fun defaultGuestProfile(): StudentProfile = StudentProfile(
-        id = GUEST_USER_ID,
         userId = GUEST_USER_ID,
         studentName = "Guest Scholar",
         college = "",
@@ -68,7 +65,6 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
 
             root.optJSONObject("profile")?.let { p ->
                 _profile.value = StudentProfile(
-                    id = GUEST_USER_ID,
                     userId = GUEST_USER_ID,
                     studentName = p.optString("studentName", "Guest Scholar").ifBlank { "Guest Scholar" },
                     college = p.optString("college", ""),
@@ -103,13 +99,13 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                                 pdfUri = o.optString("pdfUri").takeIf { it.isNotBlank() },
                                 pdfDisplayName = o.optString("pdfDisplayName").takeIf { it.isNotBlank() },
                                 aiSummary = o.optString("aiSummary").takeIf { it.isNotBlank() },
-                                createdAt = Timestamp(Date(o.optLong("createdAtMillis", updatedMs))),
-                                updatedAt = Timestamp(Date(updatedMs))
+                                createdAtMillis = o.optLong("createdAtMillis", updatedMs),
+                                updatedAtMillis = updatedMs
                             )
                         )
                     }
                 }
-                _notes.value = list.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                _notes.value = list.sortedByDescending { it.updatedAtMillis }
             }
 
             root.optJSONArray("exams")?.let { arr ->
@@ -164,13 +160,13 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                                 title = title,
                                 subject = o.optString("subject", ""),
                                 completed = o.optBoolean("completed", false),
-                                createdAt = Timestamp(Date(createdMs)),
-                                updatedAt = Timestamp(Date(createdMs))
+                                createdAtMillis = createdMs,
+                                updatedAtMillis = createdMs
                             )
                         )
                     }
                 }
-                _tasks.value = list.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                _tasks.value = list.sortedByDescending { it.createdAtMillis }
             }
 
             root.optJSONArray("quizResults")?.let { arr ->
@@ -194,12 +190,12 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                             correctCount = o.optInt("correctCount", 0),
                             totalCount = o.optInt("totalCount", 5).coerceAtLeast(1),
                             weakTopics = weakTopics,
-                            createdAt = Timestamp(Date(createdMs)),
-                            updatedAt = Timestamp(Date(createdMs))
+                            createdAtMillis = createdMs,
+                            updatedAtMillis = createdMs
                         )
                     )
                 }
-                _quizResults.value = list.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                _quizResults.value = list.sortedByDescending { it.createdAtMillis }
             }
         } catch (e: Exception) {
             Log.w(GUEST_TAG, "Failed to read local guest workspace; starting fresh", e)
@@ -253,8 +249,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
             notesArr.put(JSONObject().apply {
                 if (includeLocalMetadata) {
                     put("id", n.id)
-                    put("createdAtMillis", n.createdAt?.toDate()?.time ?: System.currentTimeMillis())
-                    put("updatedAtMillis", n.updatedAt?.toDate()?.time ?: System.currentTimeMillis())
+                    put("createdAtMillis", n.createdAtMillis)
+                    put("updatedAtMillis", n.updatedAtMillis)
                 }
                 put("title", n.title)
                 put("subject", n.subject)
@@ -291,7 +287,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
             tasksArr.put(JSONObject().apply {
                 if (includeLocalMetadata) {
                     put("id", t.id)
-                    put("createdAtMillis", t.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                    put("createdAtMillis", t.createdAtMillis)
                 }
                 put("title", t.title)
                 put("subject", t.subject)
@@ -305,7 +301,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
             quizzesArr.put(JSONObject().apply {
                 if (includeLocalMetadata) {
                     put("id", q.id)
-                    put("createdAtMillis", q.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                    put("createdAtMillis", q.createdAtMillis)
                 }
                 put("subject", q.subject)
                 put("topic", q.topic)
@@ -319,7 +315,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
         return root.toString(2)
     }
 
-    // ---- GUEST-TO-CLOUD MIGRATION HELPERS ----
+    // ---- GUEST-TO-SUPABASE MIGRATION HELPERS ----
 
     suspend fun exportMigrationJsonIfHasData(): String? = mutex.withLock {
         val currentProfile = _profile.value
@@ -382,7 +378,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                 department = department.trim().take(100),
                 semester = cleanSemester,
                 dailyGoalTarget = cleanGoal,
-                updatedAt = Timestamp.now()
+                updatedAtMillis = System.currentTimeMillis()
             )
             persistToDiskLocked()
         }
@@ -413,7 +409,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
         require(cleanTitle.isNotEmpty()) { "Note title cannot be empty." }
         require(cleanSubject.isNotEmpty()) { "Subject name cannot be empty." }
         val cleanSemester = if (semester in ALL_SEMESTERS) semester else "Sem 5"
-        val now = Timestamp.now()
+        val now = System.currentTimeMillis()
 
         val savedId = mutex.withLock {
             val current = _notes.value.toMutableList()
@@ -430,7 +426,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                     pdfUri = pdfUri?.take(1000) ?: old.pdfUri,
                     pdfDisplayName = pdfDisplayName?.take(200) ?: old.pdfDisplayName,
                     aiSummary = aiSummary?.take(10000) ?: old.aiSummary,
-                    updatedAt = now
+                    updatedAtMillis = now
                 )
             } else {
                 current.add(
@@ -446,12 +442,12 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                         pdfUri = pdfUri?.take(1000),
                         pdfDisplayName = pdfDisplayName?.take(200),
                         aiSummary = aiSummary?.take(10000),
-                        createdAt = now,
-                        updatedAt = now
+                        createdAtMillis = now,
+                        updatedAtMillis = now
                     )
                 )
             }
-            _notes.value = current.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            _notes.value = current.sortedByDescending { it.updatedAtMillis }
             persistToDiskLocked()
             id
         }
@@ -465,9 +461,9 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     override suspend fun updateNoteAiSummary(noteId: String, aiSummary: String): Result<Unit> = try {
         require(noteId.isNotBlank()) { "Note ID is required." }
         mutex.withLock {
-            val now = Timestamp.now()
+            val now = System.currentTimeMillis()
             _notes.value = _notes.value.map { note ->
-                if (note.id == noteId) note.copy(aiSummary = aiSummary.take(10000), updatedAt = now)
+                if (note.id == noteId) note.copy(aiSummary = aiSummary.take(10000), updatedAtMillis = now)
                 else note
             }
             persistToDiskLocked()
@@ -510,7 +506,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
         val cleanUnits = unitNames.take(5).mapIndexed { idx, name ->
             name.trim().ifBlank { "Unit ${idx + 1}" }.take(120)
         }
-        val now = Timestamp.now()
+        val now = System.currentTimeMillis()
 
         mutex.withLock {
             val plan = ExamPlan(
@@ -521,8 +517,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                 targetGrade = targetGrade.trim().ifBlank { "A+" }.take(20),
                 semester = cleanSemester,
                 unitNames = cleanUnits,
-                createdAt = now,
-                updatedAt = now
+                createdAtMillis = now,
+                updatedAtMillis = now
             )
             _exams.value = (_exams.value + plan).sortedBy { it.examDateMillis }
             persistToDiskLocked()
@@ -537,15 +533,15 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     override suspend fun toggleExamUnit(examId: String, unitIndex: Int, done: Boolean): Result<Unit> = try {
         require(examId.isNotBlank()) { "Exam ID is required." }
         mutex.withLock {
-            val now = Timestamp.now()
+            val now = System.currentTimeMillis()
             _exams.value = _exams.value.map { exam ->
                 if (exam.id != examId) exam
                 else when (unitIndex) {
-                    1 -> exam.copy(unit1Done = done, updatedAt = now)
-                    2 -> exam.copy(unit2Done = done, updatedAt = now)
-                    3 -> exam.copy(unit3Done = done, updatedAt = now)
-                    4 -> exam.copy(unit4Done = done, updatedAt = now)
-                    5 -> exam.copy(unit5Done = done, updatedAt = now)
+                    1 -> exam.copy(unit1Done = done, updatedAtMillis = now)
+                    2 -> exam.copy(unit2Done = done, updatedAtMillis = now)
+                    3 -> exam.copy(unit3Done = done, updatedAtMillis = now)
+                    4 -> exam.copy(unit4Done = done, updatedAtMillis = now)
+                    5 -> exam.copy(unit5Done = done, updatedAtMillis = now)
                     else -> exam
                 }
             }
@@ -578,7 +574,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     override suspend fun addTask(title: String, subject: String): Result<Unit> = try {
         val cleanTitle = title.trim().take(160)
         require(cleanTitle.isNotEmpty()) { "Task title cannot be empty." }
-        val now = Timestamp.now()
+        val now = System.currentTimeMillis()
 
         mutex.withLock {
             val task = RevisionTask(
@@ -587,8 +583,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                 title = cleanTitle,
                 subject = subject.trim().take(100),
                 completed = false,
-                createdAt = now,
-                updatedAt = now
+                createdAtMillis = now,
+                updatedAtMillis = now
             )
             _tasks.value = listOf(task) + _tasks.value
             persistToDiskLocked()
@@ -603,9 +599,9 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     override suspend fun toggleTask(taskId: String, completed: Boolean): Result<Unit> = try {
         require(taskId.isNotBlank()) { "Task ID is required." }
         mutex.withLock {
-            val now = Timestamp.now()
+            val now = System.currentTimeMillis()
             _tasks.value = _tasks.value.map { task ->
-                if (task.id == taskId) task.copy(completed = completed, updatedAt = now) else task
+                if (task.id == taskId) task.copy(completed = completed, updatedAtMillis = now) else task
             }
             persistToDiskLocked()
         }
@@ -643,7 +639,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     ): Result<Unit> = try {
         val cleanTotal = totalCount.coerceIn(1, 50)
         val cleanCorrect = correctCount.coerceIn(0, cleanTotal)
-        val now = Timestamp.now()
+        val now = System.currentTimeMillis()
 
         mutex.withLock {
             val result = QuizResult(
@@ -655,8 +651,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                 correctCount = cleanCorrect,
                 totalCount = cleanTotal,
                 weakTopics = weakTopics.distinct().take(20).map { it.take(160) },
-                createdAt = now,
-                updatedAt = now
+                createdAtMillis = now,
+                updatedAtMillis = now
             )
             _quizResults.value = listOf(result) + _quizResults.value
             persistToDiskLocked()
@@ -688,7 +684,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
     override suspend fun importBackupJson(jsonString: String): Result<Int> = try {
         val root = JSONObject(jsonString)
         var importedCount = 0
-        val now = Timestamp.now()
+        val now = System.currentTimeMillis()
 
         mutex.withLock {
             root.optJSONObject("profile")?.let { p ->
@@ -701,7 +697,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                         if (it in ALL_SEMESTERS) it else "Sem 5"
                     },
                     dailyGoalTarget = p.optInt("dailyGoalTarget", 5).coerceIn(1, 50),
-                    updatedAt = now
+                    updatedAtMillis = now
                 )
                 importedCount++
             }
@@ -727,8 +723,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                                 pdfUri = o.optString("pdfUri").takeIf { it.isNotBlank() }?.take(1000),
                                 pdfDisplayName = o.optString("pdfDisplayName").takeIf { it.isNotBlank() }?.take(200),
                                 aiSummary = o.optString("aiSummary").takeIf { it.isNotBlank() }?.take(10000),
-                                createdAt = now,
-                                updatedAt = now
+                                createdAtMillis = now,
+                                updatedAtMillis = now
                             )
                         )
                         importedCount++
@@ -744,7 +740,7 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val subject = o.optString("subject").trim()
-                    val dateMillis = o.optLong("examDateMillis", System.currentTimeMillis() + 7L * 86_400_000L)
+                    val dateMillis = o.optLong("examDateMillis", now + 7L * 86_400_000L)
                     if (subject.isNotEmpty() && dateMillis > 0L) {
                         val unitsJson = o.optJSONArray("unitNames")
                         val unitNames = if (unitsJson != null) {
@@ -768,8 +764,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                                 unit4Done = o.optBoolean("unit4Done", false),
                                 unit5Done = o.optBoolean("unit5Done", false),
                                 unitNames = unitNames.take(5).map { it.take(120) },
-                                createdAt = now,
-                                updatedAt = now
+                                createdAtMillis = now,
+                                updatedAtMillis = now
                             )
                         )
                         importedCount++
@@ -793,8 +789,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                                 title = title.take(160),
                                 subject = o.optString("subject", "").take(100),
                                 completed = o.optBoolean("completed", false),
-                                createdAt = now,
-                                updatedAt = now
+                                createdAtMillis = now,
+                                updatedAtMillis = now
                             )
                         )
                         importedCount++
@@ -827,8 +823,8 @@ class LocalGuestRepository(context: Context) : ClavioStudyStore {
                             correctCount = correct,
                             totalCount = total,
                             weakTopics = weakTopics.distinct().take(20).map { it.take(160) },
-                            createdAt = now,
-                            updatedAt = now
+                            createdAtMillis = now,
+                            updatedAtMillis = now
                         )
                     )
                     importedCount++

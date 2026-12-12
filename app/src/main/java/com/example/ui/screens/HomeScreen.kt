@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +27,12 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,8 +40,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.res.painterResource
-import com.example.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,9 +66,9 @@ import kotlin.math.max
 @Composable
 fun HomeScreen(
     dashboard: ClavioDashboardSummary,
-    isGuestMode: Boolean,
-    isSigningIn: Boolean,
-    onSignInWithGoogle: () -> Unit,
+    isLocalOfflineMode: Boolean,
+    isAnonymousCloudGuest: Boolean,
+    onOpenAccountSettings: () -> Unit,
     onOpenAiWriter: () -> Unit,
     onOpenPdfImport: () -> Unit,
     onOpenPracticeQuiz: () -> Unit,
@@ -167,12 +164,12 @@ fun HomeScreen(
                 }
             }
 
-            // 1b. Guest Mode Banner (only shown when studying locally without Google Sign-In)
-            if (isGuestMode) {
+            // 1b. Guest / Offline Protection Banner
+            if (isLocalOfflineMode || isAnonymousCloudGuest) {
                 item {
-                    GuestModeSyncBanner(
-                        isSigningIn = isSigningIn,
-                        onSignInWithGoogle = onSignInWithGoogle
+                    GuestAccountBanner(
+                        isLocalOfflineMode = isLocalOfflineMode,
+                        onOpenAccountSettings = onOpenAccountSettings
                     )
                 }
             }
@@ -529,11 +526,10 @@ private fun MiniStatChip(label: String) {
 }
 
 @Composable
-private fun GuestModeSyncBanner(
-    isSigningIn: Boolean,
-    onSignInWithGoogle: () -> Unit
+private fun GuestAccountBanner(
+    isLocalOfflineMode: Boolean,
+    onOpenAccountSettings: () -> Unit
 ) {
-    val clavioColors = LocalClavioColors.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(18.dp),
@@ -556,8 +552,8 @@ private fun GuestModeSyncBanner(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Filled.CloudOff,
-                    contentDescription = "Guest local mode",
+                    imageVector = if (isLocalOfflineMode) Icons.Filled.CloudOff else Icons.Filled.Shield,
+                    contentDescription = "Account protection status",
                     tint = ClavioCoralSpark,
                     modifier = Modifier.size(20.dp)
                 )
@@ -567,50 +563,38 @@ private fun GuestModeSyncBanner(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Guest Mode • Local Only",
+                    text = if (isLocalOfflineMode) "Offline Local Guest Mode" else "Supabase Guest Account",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Sign in with Google to back up & sync your notes.",
+                    text = if (isLocalOfflineMode) {
+                        "Connect Supabase & link an email in Profile for cloud backup."
+                    } else {
+                        "Link an email & password in Profile for reinstall protection."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Button(
-                onClick = onSignInWithGoogle,
-                enabled = !isSigningIn,
+                onClick = onOpenAccountSettings,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color(0xFF1F1F1F)
+                    containerColor = ClavioCoralSpark,
+                    contentColor = Color.White
                 ),
-                border = BorderStroke(1.dp, clavioColors.cardBorder),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .testTag("home_guest_sign_in_button")
+                    .testTag("home_link_account_button")
             ) {
-                if (isSigningIn) {
-                    CircularProgressIndicator(
-                        color = ClavioCoralSpark,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp)
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_google_g),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Sign in",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = if (isLocalOfflineMode) "Connect" else "Link",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
