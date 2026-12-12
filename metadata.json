@@ -1,0 +1,6 @@
+{
+  "name": "Clavio",
+  "description": "AI-powered academic study companion for engineering and college students with exam answer formatting, study notes vault, exam syllabus planner, and adaptive practice quizzes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

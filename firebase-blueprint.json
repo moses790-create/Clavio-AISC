@@ -1,0 +1,114 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Authenticated student academic profile and study goals.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "studentName": { "type": "string", "description": "Student display name (1..80 chars)." },
+        "college": { "type": "string", "description": "College or university name (0..120 chars)." },
+        "department": { "type": "string", "description": "Engineering or academic department (0..100 chars)." },
+        "semester": { "type": "string", "enum": ["Sem 1", "Sem 2", "Sem 3", "Sem 4", "Sem 5", "Sem 6", "Sem 7", "Sem 8"] },
+        "streakDays": { "type": "integer", "description": "Consecutive study days count." },
+        "dailyGoalTarget": { "type": "integer", "description": "Daily completed revision tasks and quizzes goal." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "studentName", "college", "department", "semester", "streakDays", "dailyGoalTarget", "createdAt", "updatedAt"]
+    },
+    "StudyNote": {
+      "title": "StudyNote",
+      "description": "Structured academic note or AI exam answer stored in the Notes Vault.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "semester": { "type": "string", "enum": ["Sem 1", "Sem 2", "Sem 3", "Sem 4", "Sem 5", "Sem 6", "Sem 7", "Sem 8"] },
+        "content": { "type": "string" },
+        "keyFormulas": { "type": "string" },
+        "pdfUri": { "type": "string" },
+        "pdfDisplayName": { "type": "string" },
+        "aiSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "subject", "semester", "content", "keyFormulas", "createdAt", "updatedAt"]
+    },
+    "ExamPlan": {
+      "title": "ExamPlan",
+      "description": "Scheduled university exam with 5-unit syllabus completion tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "examDateMillis": { "type": "integer" },
+        "targetGrade": { "type": "string" },
+        "semester": { "type": "string", "enum": ["Sem 1", "Sem 2", "Sem 3", "Sem 4", "Sem 5", "Sem 6", "Sem 7", "Sem 8"] },
+        "unit1Done": { "type": "boolean" },
+        "unit2Done": { "type": "boolean" },
+        "unit3Done": { "type": "boolean" },
+        "unit4Done": { "type": "boolean" },
+        "unit5Done": { "type": "boolean" },
+        "unitNames": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "examDateMillis", "targetGrade", "semester", "unit1Done", "unit2Done", "unit3Done", "unit4Done", "unit5Done", "unitNames", "createdAt", "updatedAt"]
+    },
+    "RevisionTask": {
+      "title": "RevisionTask",
+      "description": "Daily interactive revision checklist item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "subject", "completed", "createdAt", "updatedAt"]
+    },
+    "QuizResult": {
+      "title": "QuizResult",
+      "description": "Completed practice quiz score and weak topics for analytics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "topic": { "type": "string" },
+        "difficulty": { "type": "string", "enum": ["Easy", "University Exam", "Hard"] },
+        "correctCount": { "type": "integer" },
+        "totalCount": { "type": "integer" },
+        "weakTopics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "topic", "difficulty", "correctCount", "totalCount", "weakTopics", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Student profile, semester, and daily study goal."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/StudyNote" },
+      "description": "Student study notes, attached PDF metadata, and AI summaries."
+    },
+    "/users/{userId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamPlan" },
+      "description": "Upcoming exams and unit-by-unit syllabus checklist."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/RevisionTask" },
+      "description": "Daily revision checklist tasks."
+    },
+    "/users/{userId}/quizResults/{resultId}": {
+      "schema": { "$ref": "#/entities/QuizResult" },
+      "description": "AI practice quiz scores and weak topic analytics."
+    }
+  }
+}
